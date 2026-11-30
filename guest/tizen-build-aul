@@ -2,7 +2,7 @@
 # Build the current aul-1 working tree using Tizen's native RPM spec.
 set -euo pipefail
 repo=$(git -C "${1:-.}" rev-parse --show-toplevel)
-top=${2:-/home/owner/workspace/aul-rpmbuild}
+top=${2:-$HOME/aul-rpmbuild}
 mkdir -p "$top"
 top=$(cd "$top" && pwd -P)
 repo=$(cd "$repo" && pwd -P)

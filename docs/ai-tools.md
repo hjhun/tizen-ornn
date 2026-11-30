@@ -44,7 +44,7 @@ The installer puts the Antigravity executable in the owner's `~/.tizen-ornn-tool
 
 ## Files and permissions
 
-The shell runs as the Tizen `owner` user. Its private home is `/home/owner/workspace/.ai-home`, where npm, the CLIs and their sign-in flows can write settings without changing the SMACK label of the platform home. User-installed binaries live under `.ai-home/.local/bin`. The default image contains the runtime and install helpers. Each developer installs the desired clients and supplies their own account.
+The shell runs as the Tizen `owner` user. Its private home is `/home/owner/workspace/.ai-home`, where npm, the CLIs and their sign-in flows can write settings without changing the SMACK label of the platform home. User-installed binaries live under `.ai-home/.local/bin`. The default image contains the runtime and install helpers. Each developer installs the desired clients and supplies their own account. RPM and `ornn` development stays in the `tizen` account; the AI shell uses `owner` only so the CLIs get a writable home without relabeling the platform home.
 
 A normal VM restart retains these files. The image updater copies the owner workspace, including this directory, into the replacement image. Treat workspace backups that contain a signed-in CLI home as private.
 

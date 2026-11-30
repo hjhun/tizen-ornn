@@ -35,8 +35,17 @@ Run `install-ai-clis` to reinstall the three AI clients, or pass one name such a
 
 The interactive Bash commands `claude` and `codex` use their permission-bypass flags. Invoke `command claude` or `command codex` for the upstream defaults. Installing Claude merges the display command from `claude/statusline.sh` into the user's Claude settings. It shows the model, working directory and branch, context usage, cost, duration and available rate limits.
 
-The guest exposes the Ornn skill at `~/.agents/skills/ornn/SKILL.md` on login. The installer links the ornn, coding-style and development-style skills from `~/dev-setup/skills` into `~/.agents/skills`, `~/.agent/skills`, and `~/.claude/skills`. The distributed copies contain reusable engineering rules.
+On login the guest links the `ornn` and `tizen-ornn-development` skills into `~/.agents/skills`. `setup-skills`, run by the installer, links these skills from `~/dev-setup/skills` into `~/.agents/skills`, `~/.agent/skills`, and `~/.claude/skills`:
 
-Graphify is installed in a dedicated Python environment under `/usr/local/lib/tizen-ornn` so Tizen can load its native parsers. Its skill comes from the matching graphifyy distribution, and the Herdr skill comes from the installed Herdr binary. Both are linked alongside the two development skills. Setup leaves graph builds and project hooks under the developer's control.
+- `coding-style`
+- `development-style`
+- `graphify`
+- `herdr`
+- `ornn`
+- `tizen-ornn-development`
+
+The distributed `coding-style` and `development-style` copies contain reusable engineering rules. The `ornn` skill expects the `tizen` account.
+
+Graphify is installed in a dedicated Python environment under `/usr/local/lib/tizen-ornn` so Tizen can load its native parsers. Its skill comes from the matching graphifyy distribution, and the Herdr skill comes from the installed Herdr binary. Both are linked with the other skills in the list above. Setup leaves graph builds and project hooks under the developer's control.
 
 For ARM RPMs, use `ornn build --target armv7l` or `ornn build --target aarch64` inside the x86_64 guest. The build uses the selected target’s C/C++ toolchain and sysroot. Supply any additional target libraries in that sysroot.

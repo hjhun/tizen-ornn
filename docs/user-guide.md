@@ -170,7 +170,7 @@ ctest --test-dir "$HOME/build-arm" --output-on-failure
 
 RPM spec과 소스가 있는 디렉터리에서 x86_64 게스트의 `ornn build --target armv7l` 또는 `ornn build --target aarch64`로 해당 아키텍처의 RPM을 생성할 수 있습니다.
 
-Git 체크아웃 루트에서 `ornn build`를 실행하면 기본으로 x86_64 RPM을 빌드합니다. Git이 추적하는 spec에서 로컬 `Source0: %{name}-%{version}.tar.gz`를 선언하고 해당 파일이 없으면, Ornn이 추적 중인 파일의 현재 내용으로 임시 압축 파일을 만듭니다. 새 소스 파일은 `git add`로 포함하세요. 기존 압축 파일과 추가 manifest는 그대로 사용합니다.
+`ornn`은 게스트 콘솔의 로그인 계정인 `tizen`으로 실행합니다. `id -un`이 `tizen`이어야 하며, 다른 계정은 종료 코드 3으로 거부됩니다. Git 체크아웃 루트에서 `ornn build`를 실행하면 기본으로 x86_64 RPM을 빌드합니다. Git이 추적하는 spec에서 로컬 `Source0: %{name}-%{version}.tar.gz`를 선언하고 해당 파일이 없으면, Ornn이 추적 중인 파일의 현재 내용으로 임시 압축 파일을 만듭니다. 새 소스 파일은 `git add`로 포함하세요. 기존 압축 파일과 추가 manifest는 그대로 사용합니다.
 
 Ornn은 빌드할 때마다 `/home/tizen/share/build/<프로젝트>/<대상>/run.*/`에 결과를 보관합니다. 호스트에서 `build.log`, `BUILD/` 안의 CMakeCache.txt와 CTest 로그, `BUILDROOT/`, `RPMS/`를 열 수 있습니다. 실패한 빌드도 보존합니다. 공유 폴더에서 빌드 도구를 실행할 수 없으면 게스트 디스크에서 빌드한 뒤 공유 폴더로 복사하고, 공유 폴더가 표현할 수 없는 파일은 `work.tar`에도 보관합니다. 체크아웃에서 `ornn clean`을 실행하면 해당 프로젝트의 빌드 기록 디렉터리와 RPM을 삭제합니다.
 

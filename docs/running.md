@@ -34,7 +34,7 @@ Two host terminals running the launcher for the same disk share a serial console
 
 The x86_64 launcher keeps kernel messages, including SMACK denials, in the guest kernel ring buffer. To inspect them, run `su -c dmesg` in the guest.
 
-The serial console logs in as the ordinary Unix user `tizen` with the `System::Privileged` SMACK label. Run `su -` for a passwordless root login. From root, `su - owner` selects the platform owner's `User::Shell` label. Use `id` and `cat /proc/$$/attr/current` to inspect the login.
+The serial console logs in as the ordinary Unix user `tizen` with the `System::Privileged` SMACK label. Run `su -` for a passwordless root login. From root, `su - owner` selects the platform owner's `User::Shell` label. Develop RPMs, including every `ornn` command, as `tizen`; use `owner` only for platform-user tasks such as app checks and the AI shell. Use `id` and `cat /proc/$$/attr/current` to inspect the login.
 
 The tizen account has its development tools under `~/dev-setup`. Owner uses `~/workspace/.ai-home/.local/bin` for the same tools installed by `tizen-ornn install`. Each account can customize its interactive Bash shell in `~/.bashrc`. In a Git worktree the prompt shows the branch in green when clean, red with local changes and cyan when clean and ahead of its upstream.
 
@@ -74,7 +74,7 @@ tizen-ornn share-dir --reset      # restore the default for future boots
 .\tizen-ornn.exe run --gui --image-dir 'D:\Tizen Images\my-image'
 ```
 
-Use `run --share PATH` or `run --share-ro PATH` for a single boot. A running VM keeps its existing mount until shutdown. On Ubuntu, saved and one-boot shares map the host user to the guest developer account `tizen`. Start QEMU as your ordinary host user. WSL paths such as `/mnt/c/Users/me/My Project` work with the Ubuntu launcher. Native Windows uses a local NTFS folder and a 9P-capable QCW UCRT64 QEMU runtime.
+Use `run --share PATH` or `run --share-ro PATH` for a single boot. A running VM keeps its existing mount until shutdown. On Ubuntu, saved and one-boot shares map the host user to the guest account `tizen`. Start QEMU as your ordinary host user. WSL paths such as `/mnt/c/Users/me/My Project` work with the Ubuntu launcher. Native Windows uses a local NTFS folder and a 9P-capable QCW UCRT64 QEMU runtime.
 
 The guest keeps `/home/tizen` on its own disk, so tools, shell settings and caches remain writable even with a read-only share. If an earlier Ornn version shared your whole home, its host files are now visible under `~/share`. Copy the projects and settings you need into your guest home.
 
@@ -97,7 +97,7 @@ A terminal reconnect keeps the current VM's settings. To pick up a changed proxy
 
 ## Disk size
 
-The default raw disk `tizen-rootfs.ext4` is a 16 GiB sparse file. The guest retains its packages, source trees and build output across shutdowns. Use `df -h /` inside the guest to see free guest space and `du -h "$TIZEN_OUT/tizen-rootfs.ext4"` on the host to see allocated host space. Develop under `/home/owner/workspace`.
+The default raw disk `tizen-rootfs.ext4` is a 16 GiB sparse file. The guest retains its packages, source trees and build output across shutdowns. Use `df -h /` inside the guest to see free guest space and `du -h "$TIZEN_OUT/tizen-rootfs.ext4"` on the host to see allocated host space. Develop as `tizen` under `/home/tizen`, for example in `~/workspace`. Projects opened in the AI shell live under `/home/owner/workspace` because that shell runs as `owner`.
 
 For a fresh store, `TIZEN_FS_SIZE=32G tizen-ornn build` creates a 32 GiB disk. Use `TIZEN_CPUS=4 TIZEN_RAM=4096 tizen-ornn run` to start with four virtual CPUs and 4096 MiB of guest RAM. To grow an existing raw disk, first shut down the guest, unmount the disk on the host and back it up. Then run these commands on the host.
 

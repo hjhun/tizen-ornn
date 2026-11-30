@@ -170,7 +170,7 @@ ctest --test-dir "$HOME/build-arm" --output-on-failure
 
 In a checkout containing an RPM spec and its sources, run `ornn build --target armv7l` or `ornn build --target aarch64` to build an ARM RPM inside the x86_64 guest.
 
-Run `ornn build` at the Git checkout root to build an x86_64 RPM by default. If a tracked spec declares a missing local `Source0: %{name}-%{version}.tar.gz`, Ornn creates it from the current contents of tracked files. Use `git add` to include new source files. Existing archives and additional manifests are used as supplied.
+Run `ornn` as the `tizen` account, which the guest console logs in as. `id -un` must print `tizen`; other users get exit code 3. Run `ornn build` at the Git checkout root to build an x86_64 RPM by default. If a tracked spec declares a missing local `Source0: %{name}-%{version}.tar.gz`, Ornn creates it from the current contents of tracked files. Use `git add` to include new source files. Existing archives and additional manifests are used as supplied.
 
 Ornn keeps every build under `/home/tizen/share/build/<project>/<target>/run.*/`. Open `build.log`, `BUILD/` (including CMakeCache.txt and CTest logs), `BUILDROOT/` or `RPMS/` from the host. A failed attempt keeps its files. If the share cannot run build tools, Ornn builds on the guest disk and copies the tree back. Files a share cannot represent are also preserved in `work.tar`. Run `ornn clean` in the original checkout to remove its attempts and RPMs.
 

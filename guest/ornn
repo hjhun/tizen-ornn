@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build binary RPMs from a project spec.
-set -euo pipefail
+set -eEuo pipefail
 build_root=${ORNN_BUILD_ROOT:-/home/tizen/share/build}
 package_helper=/usr/local/libexec/ornn-packages.py
 if [[ -r ${BASH_SOURCE[0]%/*}/ornn-packages.py ]]; then
@@ -9,6 +9,10 @@ fi
 repo_args=(--non-interactive)
 scratch=
 mirror=
+wait_seconds=
+build_log=
+failed=
+failed_command=
 # Preserve complete build files on shares which cannot execute build tools.
 copy_work() {
     [[ -n $mirror ]] || return 0
@@ -24,17 +28,58 @@ copy_work() {
 cleanup() {
     local code=$?
     if ! copy_work; then
-        echo "Copy incomplete. Build files remain at $mirror" >&2
-        code=1
+        printf 'ornn: internal: copy incomplete; build files remain at %s\n' \
+            "$mirror" >&2
+        code=1 failed=1
     fi
     if [[ -n $scratch ]]; then rm -rf -- "$scratch"; fi
+    # Every non-zero exit ends with one contract line (docs/ornn-contract.md).
+    if (( code )) && [[ -z $failed ]]; then
+        printf 'ornn: internal: %s failed (exit %d)\n' \
+            "${failed_command:-a command}" "$code" >&2
+        code=1
+    fi
     exit "$code"
 }
 trap cleanup EXIT
+trap 'failed_command=$BASH_COMMAND' ERR
+
+# Exit with CODE after the contract line: ornn: STAGE: CAUSE[ (TOOL exit N)].
+fail() {
+    local code=$1 stage=$2 cause=$3
+    [[ -z $build_log ]] || cause+="; log: $build_log"
+    (( $# < 5 )) || cause+=" ($4 exit $5)"
+    printf 'ornn: %s: %s\n' "$stage" "$cause" >&2
+    failed=$code
+    exit "$code"
+}
+
+require_tizen() {
+    local user
+    user=$(id -un) || fail 1 internal 'cannot read the effective user'
+    [[ $user == tizen ]] ||
+        fail 3 account "must run as tizen (current: $user). Use: su - tizen"
+}
+
+# Open FD on PATH and lock it with MODE (-x or -s). Waits without a limit
+# unless --wait was given. Callers keep the order checkout, build-root,
+# project, state, target-dir so two ornn processes cannot deadlock.
+take_lock() {
+    local fd=$1 target=$2 path=$3 mode=$4
+    eval "exec $fd<\"\$path\"" || fail 1 internal "cannot open $path"
+    flock "$mode" -n "$fd" && return 0
+    [[ $wait_seconds != 0 ]] || fail 8 lock "$target is busy ($path)"
+    echo "ornn: waiting for $target ($path)" >&2
+    if [[ -z $wait_seconds ]]; then
+        flock "$mode" "$fd" || fail 1 internal "cannot lock $path"
+    elif ! flock "$mode" -w "$wait_seconds" "$fd"; then
+        fail 8 lock "timed out after ${wait_seconds}s waiting for $target ($path)"
+    fi
+}
 
 usage() {
     cat <<'HELP'
-Usage: ornn COMMAND [OPTIONS]
+Usage: ornn [--wait SECONDS] COMMAND [OPTIONS]
 
   build       Build RPMs from the project spec. Install native results system-wide.
   clean       Remove the current project's shared build trees and RPMs.
@@ -43,16 +88,25 @@ Usage: ornn COMMAND [OPTIONS]
   uninstall   Remove installed packages from the guest.
   restore     Download and reinstall server RPMs in place of local builds.
 
-Run ornn COMMAND --help for options and examples.
+Run ornn as the tizen user (su - tizen). Other users get exit code 3;
+--help works for every user.
+
+  --wait SECONDS  Limit each lock wait. 0 fails at once. Default: no limit.
+                  A lock timeout exits 8. Accepted before or after COMMAND.
+
+Run ornn COMMAND --help for options, examples and exit codes.
 HELP
 }
 
 build_help() {
     cat <<'HELP'
 Usage: ornn build [--spec FILE] [--target ARCH] [--out DIR] [--no-install]
+                  [--wait SECONDS]
 
 Run from the project root. Ornn finds a spec here or in packaging/, installs
-missing native BuildRequires from the configured repositories, and runs rpmbuild.
+missing native BuildRequires, and runs rpmbuild. Each missing BuildRequires
+comes first from the last successful local build of another project, then from
+the configured repositories.
 The spec controls testing: CTest/gtests run when invoked by %check. A failing
 %check stops the build before the resulting packages can be installed.
 After a successful native build, it installs all newly built subpackages together,
@@ -62,6 +116,7 @@ including replacements with the same version. Cross builds only produce RPMs.
   --target ARCH   x86_64, armv7l, or aarch64. Defaults to x86_64.
   --out DIR       Also export RPMs to DIR/<arch>/.
   --no-install    Build the RPMs without installing the resulting packages.
+  --wait SECONDS  Limit each lock wait. 0 fails at once.
   -h, --help      Show this help.
 
 Examples:
@@ -70,37 +125,58 @@ Examples:
   ornn build --target aarch64 --out Build/cross
 
 Each attempt retains its build tree and build.log under
-/home/tizen/share/build/<project>/<target>/run.*/. The .last-success file
-names the most recent completed build. Run ornn clean in the checkout to clear it.
+/home/tizen/share/build/<project>/<target>/run.*/. When another checkout with
+the same name owns <project>, Ornn uses <project>-<hash8> instead. The
+.last-success file names the most recent completed build. Run ornn clean in
+the checkout to clear it.
+
+Exit codes: 0 success, 1 internal error, 2 usage, 3 not the tizen user,
+4 BuildRequires, 5 rpmbuild before %check, 6 %check, 7 install or an
+unfinished install, 8 lock timeout, 12 both workspace names belong to other
+checkouts. A failure ends with "ornn: STAGE: CAUSE; log: .../build.log".
+HELP
+}
+
+clean_help() {
+    cat <<'HELP'
+Usage: ornn clean [--wait SECONDS]
+
+Run from the project root to delete its Ornn-owned shared workspaces, including RPMs and intermediate
+files. Installed RPMs and the per-user restore list remain available.
+Explicit --out exports outside the workspace are kept. Workspaces of other
+checkouts with the same name are left alone.
+
+Clean waits for a running build of this checkout. Use --wait 0 to stop at
+once instead.
+
+Exit codes: 0 success, 1 internal error, 2 usage, 3 not the tizen user,
+8 lock timeout.
 HELP
 }
 
 clean_project() {
-    case "${1:-}" in
-        -h|--help)
-            cat <<'HELP'
-Usage: ornn clean
-
-Run from the project root to delete its Ornn-owned shared workspaces, including RPMs and intermediate
-files. Installed RPMs and the per-user restore list remain available.
-Explicit --out exports outside the workspace are kept.
-HELP
-            return ;;
-    esac
-    (( $# == 0 )) || { echo 'Usage: ornn clean' >&2; return 2; }
-    exec 8< .
-    flock -xn 8 || { echo 'A project build or clean is in progress.' >&2; return 1; }
-    local checkout project
+    while (( $# )); do
+        case $1 in
+            -h|--help) clean_help; exit 0 ;;
+            *) clean_help >&2; fail 2 usage "unexpected clean argument: $1" ;;
+        esac
+    done
+    require_tizen
+    local checkout base candidate
     checkout=$(pwd -P)
-    project="$build_root/${checkout##*/}"
-    if [[ -e $project || -L $project ]]; then
-        exec 7< "$build_root"
-        flock -xn 7 || { echo "A local package install is active." >&2; return 1; }
-        verify_project "$project"
-        exec 6< "$project"
-        flock -xn 6 || { echo 'A project build is in progress.' >&2; return 1; }
-        rm -rf --one-file-system -- "$project"
-        echo "Removed $project"
+    take_lock 8 checkout "$checkout" -x
+    base=$build_root/${checkout##*/}
+    if [[ -e $base || -L $base || -e $base-$(checkout_hash 8) ]]; then
+        take_lock 7 build-root "$build_root" -x
+        for candidate in "$base" "$base-$(checkout_hash 8)"; do
+            owns_workspace "$candidate" || continue
+            verify_project "$candidate"
+            take_lock 6 project "$candidate" -x
+            rm -rf --one-file-system -- "$candidate"
+            exec 6<&-
+            echo "Removed $candidate"
+        done
+        exec 7<&-
     fi
     # Remove a marked legacy workspace only if this checkout still owns it.
     [[ ! -L Build && -f Build/.ornn-build-dir ]] || return 0
@@ -108,7 +184,7 @@ HELP
     if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         local tracked
         tracked=$(git ls-files -- Build)
-        [[ -z $tracked ]] || { echo 'Build/ contains tracked files. Clean stopped.' >&2; return 1; }
+        [[ -z $tracked ]] || fail 1 internal 'Build/ contains tracked files; clean stopped'
     fi
     rm -rf --one-file-system -- Build
     echo 'Removed Build/.'
@@ -116,21 +192,28 @@ HELP
 
 restore_help() {
     cat <<'HELP'
-Usage: ornn restore [PACKAGE ...]
+Usage: ornn restore [--wait SECONDS] [PACKAGE ...]
 
 With no package arguments, restore the packages from this project's last native
 install. With explicit package names, the build directory is not required.
 Ornn downloads matching packages for their installed architecture from enabled
 HTTP(S) repositories, then reinstalls them together, even at the same version.
-If a server package is missing, the installed set is left intact.
+Packages without a server RPM, such as local-only subpackages, are skipped and
+listed; the others are restored.
 
 Project install lists live under ~/.local/share/ornn (or XDG_DATA_HOME/ornn).
 
-  -h, --help  Show this help.
+  --wait SECONDS  Limit each lock wait. 0 fails at once.
+  -h, --help      Show this help.
 
 Examples:
   ornn restore
   ornn restore bundle bundle-devel
+
+Exit codes: 0 all restored, 1 internal error, 2 usage, 3 not the tizen user,
+4 repository or download failure, 7 install failure or a package that is not
+installed, 8 lock timeout, 10 restored the rest after skipping packages,
+11 no install list for this project.
 HELP
 }
 
@@ -143,13 +226,40 @@ replace_file() {
     fi
 }
 
+# Print the first N hex digits of the sha256 of this checkout's real path.
+checkout_hash() {
+    local key
+    key=$(pwd -P | sha256sum)
+    printf '%s\n' "${key:0:$1}"
+}
+
+owns_workspace() {
+    [[ ! -L $1 && -f $1/.ornn-build-dir && ! -L $1/.ornn-build-dir ]] &&
+        cmp -s "$1/.ornn-build-dir" <(pwd -P)
+}
+
 verify_project() {
     local dir=$1
-    if [[ -L $dir || ! -f $dir/.ornn-build-dir || -L $dir/.ornn-build-dir ]] ||
-       ! cmp -s "$dir/.ornn-build-dir" <(pwd -P) || mountpoint -q "$dir"; then
-        echo "Workspace belongs to a different checkout or has no Ornn marker: $dir" >&2
-        return 1
+    if ! owns_workspace "$dir" || mountpoint -q "$dir"; then
+        fail 1 internal "workspace belongs to a different checkout or has no Ornn marker: $dir"
     fi
+}
+
+# Use <basename>, or <basename>-<hash8> when another checkout owns it (BR3.1).
+# The caller holds the build-root lock exclusively.
+select_workspace() {
+    local base=$build_root/${root##*/} candidate
+    for candidate in "$base" "$base-$(checkout_hash 8)"; do
+        if [[ ! -e $candidate && ! -L $candidate ]]; then
+            mkdir -- "$candidate"
+            pwd -P > "$candidate/.ornn-build-dir"
+        fi
+        if owns_workspace "$candidate"; then
+            project=$candidate
+            return
+        fi
+    done
+    fail 12 workspace "both $base and $candidate belong to other checkouts"
 }
 
 # Give Zypper invocation-specific repositories and priorities without editing
@@ -174,52 +284,90 @@ ready_repos() {
     done < <(sed -n 's/^\[\(.*\)\]$/\1/p' "$scratch/seed/ornn.repo")
     if (( ${#missing[@]} )); then
         as_root /usr/bin/zypper --non-interactive --cache-dir "$repo_cache" \
-            --reposd-dir "$scratch/seed" refresh "${missing[@]}"
+            --reposd-dir "$scratch/seed" refresh "${missing[@]}" ||
+            fail 4 dependency 'cannot refresh the ~/.ornn.conf repositories' zypper $?
     fi
 }
 
 package_names() {
-    (( $# )) || { echo 'Supply at least one RPM package name.' >&2; return 2; }
+    (( $# )) || fail 2 usage 'supply at least one RPM package name'
     local name
     for name do
-        [[ $name =~ ^[[:alnum:]][[:alnum:]+._-]*$ ]] || { echo "Invalid RPM name: $name" >&2; return 2; }
+        [[ $name =~ ^[[:alnum:]][[:alnum:]+._-]*$ ]] || fail 2 usage "invalid RPM name: $name"
     done
+}
+
+package_help() {
+    echo "Usage: ornn $1 [--wait SECONDS] PACKAGE [PACKAGE ...]"
+    if [[ $1 == install ]]; then
+        echo 'Search successful local builds first, then ~/.ornn.conf [repos] URL entries in order.'
+        echo 'Damaged local build records are skipped with a warning.'
+        echo 'Exit codes: 0 success, 1 internal error, 2 usage, 3 not the tizen user,'
+        echo '4 several local builds provide a package, 7 install failure, 8 lock timeout.'
+    else
+        echo 'Remove only the requested installed packages. Dependent packages prevent removal.'
+        echo 'Removed packages are dropped from every project install list.'
+        echo 'Exit codes: 0 success, 1 internal error, 2 usage, 3 not the tizen user,'
+        echo '7 removal failure, 8 lock timeout.'
+    fi
 }
 
 manage_packages() {
     local command=$1
     shift
     case ${1:-} in
-        -h|--help)
-            echo "Usage: ornn $command PACKAGE [PACKAGE ...]"
-            if [[ $command == install ]]; then
-                echo 'Search successful local builds first, then ~/.ornn.conf [repos] URL entries in order.'
-            else
-                echo 'Remove only the requested installed packages. Dependent packages prevent removal.'
-            fi
-            return ;;
+        -h|--help) package_help "$command"; exit 0 ;;
     esac
     package_names "$@"
+    require_tizen
     if [[ $command == uninstall ]]; then
-        as_root rpm -e -- "$@"
+        uninstall_packages "$@"
         return
     fi
     prepare_repos
-    local native item
+    local native item status=0
     local -a requested=()
     native=$(rpm -q --qf '%{ARCH}' filesystem)
     # Hold the shared directory lock until the solver finishes reading the RPMs.
     if [[ -d $build_root ]]; then
-        exec 7< "$build_root"
-        flock -s 7
+        take_lock 7 build-root "$build_root" -s
     fi
-    python3 "$package_helper" packages "$build_root" "$native" "$scratch" "$@" > "$scratch/requests"
+    python3 "$package_helper" packages "$build_root" "$native" "$scratch" "$@" \
+        > "$scratch/requests" || status=$?
+    case $status in
+        0) ;;
+        4) fail 4 dependency 'several local builds provide a requested package; run ornn clean in the obsolete checkout' ;;
+        *) fail 1 internal 'cannot search the local builds' ornn-packages.py "$status" ;;
+    esac
     while IFS= read -r item; do requested+=("$item"); done < "$scratch/requests"
     (( ${#requested[@]} )) || { echo 'Already installed.'; return; }
     if compgen -G "$scratch/local/*.rpm" >/dev/null; then
         repo_args+=(--plus-repo "dir:$scratch/local")
     fi
     install_rpms "${requested[@]}"
+}
+
+# Remove packages, then drop them from every project install list (BR6.1).
+uninstall_packages() {
+    local removed projects dir list
+    # rpm -e fails for a name that is not installed, so a partial list is unused.
+    removed=$(rpm -q --qf '%{NAME}.%{ARCH}\n%{NAME}\n' -- "$@" 2>/dev/null) || true
+    as_root rpm -e -- "$@" || fail 7 install 'cannot remove the packages' rpm $?
+    projects=${XDG_DATA_HOME:-$HOME/.local/share}/ornn/projects
+    for dir in "$projects"/*/; do
+        dir=${dir%/}
+        [[ -f $dir/.installed-rpms ]] || continue
+        take_lock 9 state "$dir" -x
+        list=$(mktemp -- "$dir/.installed-rpms.XXXXXXXX")
+        awk 'NR == FNR { drop[$0] = 1; next } !($1 in drop)' \
+            <(printf '%s\n' "$removed") "$dir/.installed-rpms" > "$list"
+        if [[ -s $list ]]; then
+            mv -fT -- "$list" "$dir/.installed-rpms"
+        else
+            rm -f -- "$list" "$dir/.installed-rpms"
+        fi
+        exec 9<&-
+    done
 }
 
 as_root() {
@@ -233,35 +381,34 @@ as_root() {
 install_rpms() {
     ready_repos
     as_root /usr/bin/zypper "${repo_args[@]}" install --no-recommends \
-        --allow-unsigned-rpm --force -- "$@"
+        --allow-unsigned-rpm --force -- "$@" ||
+        fail 7 install 'cannot install the packages' zypper $?
     local file package expected installed
     for file do
         if [[ $file != */* ]]; then
-            rpm -q -- "$file" >/dev/null || return 1
+            rpm -q -- "$file" >/dev/null ||
+                fail 7 install "$file is not installed after zypper"
             continue
         fi
         package=$(rpm -qp --qf '%{NAME}.%{ARCH}' "$file")
         expected=$(rpm -qp --qf '%{SIGMD5}' "$file")
-        installed=$(rpm -q --qf '%{SIGMD5}' "$package")
+        installed=$(rpm -q --qf '%{SIGMD5}' "$package") || installed=
         if [[ -z $expected || $expected == '(none)' || $expected != "$installed" ]]; then
-            echo "Installed package differs from $file: $package" >&2
-            return 1
+            fail 7 install "installed package differs from $file: $package"
         fi
     done
 }
 
 project_state_dir() {
-    local key
-    key=$(pwd -P | sha256sum)
-    printf '%s/ornn/projects/%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}" "${key%% *}"
+    printf '%s/ornn/projects/%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}" \
+        "$(checkout_hash 64)"
 }
 
 # Serialize package publication, install receipts and recovery in this project.
 lock_state() {
     state=$(project_state_dir)
     mkdir -p -- "$state"
-    exec 9< "$state"
-    flock -x 9
+    take_lock 9 state "$state" -x
 }
 
 installed_digest() {
@@ -277,11 +424,9 @@ recover_install() {
     mv -fT -- "$state/.install-pending" "$state/.installed-rpms"
 }
 
-status_project() {
-    case ${1:-} in
-        -h|--help)
-            cat <<'HELP'
-Usage: ornn status
+status_help() {
+    cat <<'HELP'
+Usage: ornn status [--porcelain] [--wait SECONDS]
 
 Compare this project's last successful build (including --no-install) against
 the guest RPM database. The local record survives ornn clean.
@@ -289,20 +434,44 @@ the guest RPM database. The local record survives ornn clean.
   different   A different build of the package is installed.
   missing     The package is absent from the guest.
   unknown     An older install list recorded the name without an RPM identity.
+
+  --porcelain     Print tab-separated NAME.ARCH, STATUS, LOCAL_ID and
+                  INSTALLED_ID lines without a header. "-" marks no identity.
+  --wait SECONDS  Limit the lock wait. 0 fails at once.
+
+Exit codes: 0 every package is local, 1 internal error, 2 usage, 3 not the
+tizen user, 7 unfinished install, 8 lock timeout, 9 a package is not local,
+11 no recorded build for this project.
 HELP
-            return ;;
-    esac
-    (( $# == 0 )) || { echo 'Usage: ornn status' >&2; return 2; }
+}
+
+status_project() {
+    local porcelain=false
+    while (( $# )); do
+        case $1 in
+            --porcelain) porcelain=true; shift ;;
+            -h|--help) status_help; exit 0 ;;
+            *) status_help >&2; fail 2 usage "unexpected status argument: $1" ;;
+        esac
+    done
+    require_tizen
     lock_state
     recover_install
+    local pending=false
     if [[ -e $state/.install-pending ]]; then
+        pending=true
         echo 'Unfinished install. Retry the build or run ornn restore.' >&2
     fi
-    local record name digest actual result
+    local record name digest actual result others=0
     record=$state/.last-build
     [[ -f $record ]] || record=$state/.installed-rpms
-    [[ -f $record ]] || { echo 'No recorded build for this project.'; return; }
-    printf 'PACKAGE\tSTATUS\tLOCAL RPM ID\tINSTALLED RPM ID\n'
+    if [[ ! -f $record ]]; then
+        [[ $pending == false ]] ||
+            fail 7 install 'unfinished install; retry the build or run ornn restore'
+        fail 11 status 'no recorded build for this project'
+    fi
+    [[ $porcelain == true ]] ||
+        printf 'PACKAGE\tSTATUS\tLOCAL RPM ID\tINSTALLED RPM ID\n'
     while read -r name digest; do
         if ! actual=$(installed_digest "$name"); then
             result=missing
@@ -311,27 +480,32 @@ HELP
         elif [[ $actual == "$digest" ]]; then result=local
         else result=different
         fi
+        [[ $result == local ]] || others=$((others + 1))
         printf '%s\t%s\t%s\t%s\n' "$name" "$result" "${digest:--}" "$actual"
     done < "$record"
+    [[ $pending == false ]] ||
+        fail 7 install 'unfinished install; retry the build or run ornn restore'
+    (( ! others )) || fail 9 status "$others package(s) are not local"
 }
 
 restore() {
-    local state name
-    local -a packages=() repos=() files=()
+    local state name status=0
+    local -a packages=() repos=() files=() skipped=()
     while (( $# )); do
         case $1 in
-            -h|--help) restore_help; return ;;
-            -*) restore_help >&2; return 2 ;;
+            -h|--help) restore_help; exit 0 ;;
+            -*) restore_help >&2; fail 2 usage "unknown restore option: $1" ;;
             *) packages+=("$1"); shift ;;
         esac
     done
+    if (( ${#packages[@]} )); then package_names "${packages[@]}"; fi
+    require_tizen
     lock_state
     recover_install
     local recover_set=false
     if (( ! ${#packages[@]} )); then
         if [[ ! -s $state/.installed-rpms && ! -s $state/.install-pending ]]; then
-            echo "No install list for this project. Supply the installed package names." >&2
-            return 2
+            fail 11 restore 'no install list for this project; supply the installed package names'
         fi
         local record digest
         if [[ -e $state/.install-pending ]]; then recover_set=true; fi
@@ -353,8 +527,8 @@ restore() {
     work=$(mktemp -d /var/tmp/ornn-restore.XXXXXXXX)
     scratch=$work
     for name in "${packages[@]}"; do
-        [[ $name =~ ^[[:alnum:]][[:alnum:]+._-]*$ ]] || { echo "Invalid package: $name" >&2; return 2; }
-        rpm -q --qf '%{NAME}.%{ARCH}\n' "$name" || { echo "Package is not installed: $name" >&2; return 1; }
+        [[ $name =~ ^[[:alnum:]][[:alnum:]+._-]*$ ]] || fail 2 usage "invalid package: $name"
+        rpm -q --qf '%{NAME}.%{ARCH}\n' "$name" || fail 7 install "package is not installed: $name"
     done > "$work/requested"
     sort -u -o "$work/requested" "$work/requested"
     packages=()
@@ -367,16 +541,29 @@ for repo in ET.parse(sys.stdin).iter("repo"):
     urls = [u.text or "" for u in repo.findall("url")]
     if repo.get("enabled") == "1" and urls and all(u.startswith(("http://", "https://")) for u in urls):
         print(repo.attrib["alias"])
-' > "$work/repo-list"
+' > "$work/repo-list" || fail 4 dependency 'cannot list the repositories'
     while IFS= read -r name; do repos+=(--repo "$name"); done < "$work/repo-list"
-    (( ${#repos[@]} )) || { echo 'No enabled HTTP(S) RPM repository.' >&2; return 1; }
+    (( ${#repos[@]} )) || fail 4 dependency 'no enabled HTTP(S) RPM repository'
     ready_repos
-    zypper "${repo_args[@]}" --pkg-cache-dir "$work/cache" download "${repos[@]}" -- "${packages[@]}"
+    mkdir -p -- "$work/cache"
+    zypper "${repo_args[@]}" --pkg-cache-dir "$work/cache" download "${repos[@]}" -- "${packages[@]}" ||
+        status=$?
+    # Zypper exits 104 when some names have no server package; skip those.
+    (( status == 0 || status == 104 )) ||
+        fail 4 dependency 'cannot download the server RPMs' zypper "$status"
     find "$work/cache" -type f -name '*.rpm' -print0 > "$work/files"
-    while IFS= read -r -d '' name; do files+=("$name"); done < "$work/files"
-    (( ${#files[@]} )) || { echo 'No matching server RPMs downloaded.' >&2; return 1; }
-    rpm -qp --qf '%{NAME}.%{ARCH}\n' "${files[@]}" | sort > "$work/downloaded"
-    diff -u "$work/requested" "$work/downloaded" || { echo 'Incomplete server RPM set.' >&2; return 1; }
+    while IFS= read -r -d '' name; do
+        if grep -Fxq -- "$(rpm -qp --qf '%{NAME}.%{ARCH}' "$name")" "$work/requested"; then
+            files+=("$name")
+        fi
+    done < "$work/files"
+    (( ${#files[@]} )) || fail 4 dependency 'no matching server RPMs downloaded'
+    rpm -qp --qf '%{NAME}.%{ARCH}\n' "${files[@]}" | sort -u > "$work/downloaded"
+    comm -23 "$work/requested" "$work/downloaded" > "$work/skipped"
+    while IFS= read -r name; do
+        skipped+=("$name")
+        echo "Skipped $name: no matching server RPM." >&2
+    done < "$work/skipped"
     install_rpms "${files[@]}"
     if [[ $recover_set == true ]]; then
         list=$(mktemp -- "$state/.restore.XXXXXXXX")
@@ -384,8 +571,33 @@ for repo in ET.parse(sys.stdin).iter("repo"):
         mv -fT -- "$list" "$state/.installed-rpms"
         rm -- "$state/.install-pending"
     fi
+    (( ! ${#skipped[@]} )) ||
+        fail 10 restore "restored the rest; skipped without a server RPM: ${skipped[*]}"
 }
 
+# --wait is common to every command and may come before or after it (BR4.2).
+args=()
+while (( $# )); do
+    case $1 in
+        --wait|--wait=*)
+            if [[ $1 == --wait ]]; then
+                (( $# > 1 )) || fail 2 usage '--wait needs SECONDS'
+                value=$2
+                shift 2
+            else
+                value=${1#--wait=}
+                shift
+            fi
+            [[ $value =~ ^[0-9]+$ ]] || fail 2 usage "--wait expects whole seconds: $value"
+            wait_seconds=$((10#$value)) ;;
+        --spec|--out|--target)
+            args+=("$1")
+            shift
+            if (( $# )); then args+=("$1"); shift; fi ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+set -- ${args[@]+"${args[@]}"}
 case ${1:-} in
     -h|--help) usage; exit 0 ;;
     install|uninstall) manage_packages "$@"; exit ;;
@@ -393,7 +605,8 @@ case ${1:-} in
     status) shift; status_project "$@"; exit ;;
     clean) shift; clean_project "$@"; exit ;;
     restore) shift; restore "$@"; exit ;;
-    *) usage >&2; exit 2 ;;
+    '') usage >&2; fail 2 usage 'missing command' ;;
+    *) usage >&2; fail 2 usage "unknown command: $1" ;;
 esac
 root=$(pwd -P)
 out=${ORNN_EXPORT_DIR:-}
@@ -403,54 +616,58 @@ install_result=true
 while (( $# )); do
     case $1 in
         --spec|--out|--target)
-            [[ -n ${2:-} ]] || { build_help >&2; exit 2; }
+            [[ -n ${2:-} ]] || { build_help >&2; fail 2 usage "$1 needs a value"; }
             case $1 in
                 --spec) spec=$2 ;;
                 --out) out=$2 ;;
                 --target)
-                    case $2 in x86_64|armv7l|aarch64) target=$2 ;; *) build_help >&2; exit 2 ;; esac ;;
+                    case $2 in
+                        x86_64|armv7l|aarch64) target=$2 ;;
+                        *) build_help >&2; fail 2 usage "unsupported target: $2" ;;
+                    esac ;;
             esac
             shift 2 ;;
         --no-install) install_result=false; shift ;;
         -h|--help) build_help; exit 0 ;;
-        *) build_help >&2; exit 2 ;;
+        *) build_help >&2; fail 2 usage "unexpected build argument: $1" ;;
     esac
 done
 if [[ -z $spec ]]; then
     shopt -s nullglob
     candidates=("$root"/*.spec "$root"/packaging/*.spec)
     if (( ${#candidates[@]} != 1 )); then
-        echo 'Expected one RPM spec in the checkout root or packaging/. Use --spec FILE.' >&2
-        exit 2
+        fail 2 usage 'expected one RPM spec in the checkout root or packaging/; use --spec FILE'
     fi
     spec=${candidates[0]}
 fi
-spec=$(readlink -e -- "$spec")
-exec 8< .
-flock -x 8
-project=$build_root/${root##*/}
+require_tizen
+spec=$(readlink -e -- "$spec") || fail 2 usage "spec not found: $spec"
+take_lock 8 checkout "$root" -x
 # Legacy standalone containers and explicit exports can build without a mounted share.
 if [[ -n $out && ! -d ${build_root%/*} ]]; then
     mkdir -p -- "$out"
     project=$(readlink -e -- "$out")/.ornn-work
-fi
-mkdir -p -- "${project%/*}"
-exec 7< "${project%/*}"
-flock -s 7
-if mkdir -- "$project" 2>/dev/null; then
-    pwd -P > "$project/.ornn-build-dir"
+    mkdir -p -- "${project%/*}"
+    take_lock 7 build-root "${project%/*}" -x
+    if mkdir -- "$project" 2>/dev/null; then
+        pwd -P > "$project/.ornn-build-dir"
+    fi
+else
+    mkdir -p -- "$build_root"
+    take_lock 7 build-root "$build_root" -x
+    select_workspace
 fi
 verify_project "$project"
-exec 6< "$project"
-flock -x 6
+take_lock 6 project "$project" -x
 # The project lock protects this tree while another checkout is cleaned.
 exec 7<&-
-[[ ! -L $project/$target ]] || { echo "Expected a workspace directory: $project/$target" >&2; exit 1; }
+[[ ! -L $project/$target ]] || fail 1 internal "expected a workspace directory: $project/$target"
 mkdir -p -- "$project/$target"
 attempt=$(mktemp -d "$project/$target/run.XXXXXXXX")
 work=$attempt
 printf 'Ornn build workspace: %s\n' "$attempt"
 exec > >(tee "$attempt/build.log") 2>&1
+build_log=$attempt/build.log
 prepare_repos
 # RPM expands the topdir into shell commands, and some shared mounts cannot
 # run configure probes or represent the links created by rpmbuild.
@@ -467,8 +684,7 @@ arch=$(rpm -q --qf '%{ARCH}' filesystem)
 builder=(rpmbuild --target "$target")
 if [[ $target != "$arch" ]]; then
     if [[ $arch != x86_64 ]]; then
-        echo "Cannot cross-compile from $arch to $target." >&2
-        exit 2
+        fail 2 usage "cannot cross-compile from $arch to $target"
     fi
     builder=(tizen-rpmbuild "$target")
 fi
@@ -507,33 +723,187 @@ PYTHON
 fi
 options+=(--define "_sourcedir $sourcedir")
 # Let RPM evaluate versioned/virtual dependencies and architecture conditionals.
-if ! LC_ALL=C "${builder[@]}" "${options[@]}" --nobuild -bp "$spec" >"$work/check" 2>&1; then
+check_build_requires() {
+    LC_ALL=C "${builder[@]}" "${options[@]}" --nobuild -bp "$spec" >"$work/check" 2>&1
+}
+# A -bp failure without this header is not about dependencies (BR1.2).
+dependency_failure() {
+    grep -qx 'error: Failed build dependencies:' "$work/check" ||
+        fail 5 build 'rpmbuild could not prepare the spec' rpmbuild "$1"
+}
+# Read the capabilities of the "CAP is needed by PACKAGE" lines (BR1.1).
+unmet_requires() {
+    unmet=()
+    local capability
+    while IFS= read -r capability; do
+        unmet+=("$capability")
+    done < <(sed -n 's/^[[:space:]]*\(.*[^[:space:]]\)[[:space:]]\{1,\}is needed by .*$/\1/p' \
+        "$work/check")
+}
+# Print the arguments after SEPARATOR, separated by it.
+join_by() {
+    local separator=$1 result=$2 item
+    shift 2
+    for item do result+=$separator$item; done
+    printf '%s' "$result"
+}
+# The guest runs bash 3.2, which has no associative arrays. A capability's
+# reason is kept at the same index of reason_keys and reason_values.
+reason_keys=() reason_values=()
+# set_reason CAPABILITY TEXT: record or replace the reason for CAPABILITY.
+set_reason() {
+    local i=0
+    while (( i < ${#reason_keys[@]} )); do
+        if [[ ${reason_keys[i]} == "$1" ]]; then
+            reason_values[i]=$2
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    reason_keys+=("$1")
+    reason_values+=("$2")
+}
+# reason_of CAPABILITY: print its recorded reason, or the default.
+reason_of() {
+    local i=0
+    while (( i < ${#reason_keys[@]} )); do
+        if [[ ${reason_keys[i]} == "$1" ]]; then
+            printf '%s' "${reason_values[i]}"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    printf '%s' 'not reported before installation'
+}
+# contains NEEDLE [ITEM ...]: succeed when NEEDLE equals one of the items.
+contains() {
+    local needle=$1 item
+    shift
+    for item do
+        if [[ $item == "$needle" ]]; then return 0; fi
+    done
+    return 1
+}
+# List each capability with the reason it is still unmet (BR3.1).
+list_unmet() {
+    local capability
+    echo 'BuildRequires not installed:' >&2
+    for capability do
+        printf '  %s: %s\n' "$capability" "$(reason_of "$capability")" >&2
+    done
+}
+check_status=0
+check_build_requires || check_status=$?
+if (( check_status )); then
     cat "$work/check" >&2
     # Zypper manages native packages. Cross-target libraries belong in the sysroot.
-    if [[ $target != "$arch" ]]; then exit 1; fi
-    grep -qx 'error: Failed build dependencies:' "$work/check" || exit 1
-    rpmspec --target "$arch" "${options[@]}" -q --buildrequires "$spec" >"$work/requires"
-    requires=()
-    while IFS= read -r capability; do
-        [[ -z $capability ]] || requires+=("$capability")
-    done < "$work/requires"
-    (( ${#requires[@]} )) || exit 1
-    # Only the package transaction needs root. Parse and build the spec as the caller.
-    resolver=(/usr/bin/zypper "${repo_args[@]}" install --no-recommends --capability --)
+    if [[ $target != "$arch" ]]; then
+        fail 4 dependency "BuildRequires are missing for $target; install them in the sysroot"
+    fi
+    dependency_failure "$check_status"
+    unmet_requires
+    (( ${#unmet[@]} )) || fail 4 dependency 'rpmbuild listed no unmet BuildRequires to install'
+    # Prefer the one local last successful build that satisfies a requirement,
+    # else the repositories (BR2.1-BR2.3). Other checkouts are read without the
+    # build-root lock, which would break the lock order; a project cleaned
+    # meanwhile makes the zypper call below fail with exit 4.
+    resolve_status=0
+    python3 "$package_helper" buildrequires "$build_root" "$arch" "$project" "${unmet[@]}" \
+        > "$work/resolution" || resolve_status=$?
+    case $resolve_status in
+        0|4) ;;
+        *) fail 1 internal 'cannot search the local builds' ornn-packages.py "$resolve_status" ;;
+    esac
+    reason_keys=() reason_values=()
+    local_files=() local_requires=() repository=() conflicts=()
+    while IFS=$'\t' read -r choice capability path; do
+        case $choice in
+            local)
+                echo "ornn: using local build $path for $capability"
+                set_reason "$capability" "local build $path did not satisfy it"
+                local_requires+=("$capability")
+                contains "$path" ${local_files[@]+"${local_files[@]}"} ||
+                    local_files+=("$path") ;;
+            repository)
+                set_reason "$capability" 'no local build or repository package satisfies it'
+                repository+=("$capability") ;;
+            conflict) conflicts+=("$capability: ${path//$'\t'/ }") ;;
+            *) fail 1 internal "unexpected BuildRequires resolution: $choice" ;;
+        esac
+    done < "$work/resolution"
+    if (( resolve_status )); then
+        (( ${#conflicts[@]} )) ||
+            fail 1 internal 'cannot search the local builds' ornn-packages.py "$resolve_status"
+        fail 4 dependency "multiple local builds provide $(join_by '; ' "${conflicts[@]}"); run ornn clean in the obsolete checkout"
+    fi
+    # Only the package transactions need root. Parse and build the spec as the
+    # caller. Local files and repository capabilities use separate zypper calls
+    # so a file is never read as a capability (BR2.4).
     ready_repos
-    as_root "${resolver[@]}" "${requires[@]}"
+    if (( ${#local_files[@]} )); then
+        zypper_status=0
+        as_root /usr/bin/zypper "${repo_args[@]}" install --no-recommends \
+            --allow-unsigned-rpm --oldpackage -- "${local_files[@]}" || zypper_status=$?
+        if (( zypper_status )); then
+            for capability in "${local_requires[@]}"; do
+                set_reason "$capability" "zypper exit $zypper_status"
+            done
+            list_unmet "${local_requires[@]}"
+            fail 4 dependency 'cannot install the local BuildRequires' zypper "$zypper_status"
+        fi
+    fi
+    if (( ${#repository[@]} )); then
+        zypper_status=0
+        as_root /usr/bin/zypper "${repo_args[@]}" install --no-recommends --capability -- \
+            "${repository[@]}" || zypper_status=$?
+        if (( zypper_status )); then
+            for capability in "${repository[@]}"; do
+                set_reason "$capability" "zypper exit $zypper_status"
+            done
+            list_unmet "${repository[@]}"
+            fail 4 dependency 'cannot install the BuildRequires' zypper "$zypper_status"
+        fi
+    fi
+    # Confirm with rpmbuild itself that every requirement is now satisfied.
+    check_status=0
+    check_build_requires || check_status=$?
+    if (( check_status )); then
+        cat "$work/check" >&2
+        dependency_failure "$check_status"
+        unmet_requires
+        # Bash before 4.4 treats an empty "${unmet[@]}" as unbound under set -u.
+        (( ${#unmet[@]} )) ||
+            fail 4 dependency 'BuildRequires still unmet after installation'
+        list_unmet "${unmet[@]}"
+        fail 4 dependency "BuildRequires still unmet after installation: $(join_by ', ' "${unmet[@]}")"
+    fi
 fi
-"${builder[@]}" "${options[@]}" -bb --noclean "$spec"
+# Name the section of a failed rpmbuild: the "Bad exit status" line, else the
+# last "Executing(%...)" line (BR2.4).
+failed_section() {
+    awk '/^error: Bad exit status from .*\(%[a-z]+\)$/ { bad = $NF }
+         /^Executing\(%[a-z]+\)/ { last = $1 }
+         END { s = bad != "" ? bad : last; gsub(/^[^%]*%|\).*$/, "", s); print s }' "$1"
+}
+# The pipeline ends only after tee has written the whole rpmbuild output.
+rpmbuild_status=0
+"${builder[@]}" "${options[@]}" -bb --noclean "$spec" 2>&1 |
+    tee "$work/tmp/rpmbuild.log" || rpmbuild_status=$?
+if (( rpmbuild_status )); then
+    if [[ $(failed_section "$work/tmp/rpmbuild.log") == check ]]; then
+        fail 6 check '%check failed' rpmbuild "$rpmbuild_status"
+    fi
+    fail 5 build 'rpmbuild failed' rpmbuild "$rpmbuild_status"
+fi
 # Publish only packages from this successful invocation, retaining subpackages.
 shopt -s nullglob
 artifacts=("$work"/RPMS/*/*.rpm)
-(( ${#artifacts[@]} )) || { echo 'The spec produced no binary RPMs.' >&2; exit 1; }
+(( ${#artifacts[@]} )) || fail 5 build 'the spec produced no binary RPMs'
 lock_state
 recover_install
 rpm -qp --qf '%{NAME}.%{ARCH} %{SIGMD5}\n' "${artifacts[@]}" > "$work/built"
 if ! awk 'NF != 2 || length($2) != 32 || $2 ~ /[^[:xdigit:]]/ {exit 1}' "$work/built"; then
-    echo 'Could not identify all built RPMs.' >&2
-    exit 1
+    fail 1 internal 'could not identify all built RPMs'
 fi
 if [[ -n $mirror ]]; then
     copy_work
@@ -549,17 +919,16 @@ for rpm in "${artifacts[@]}"; do
     pending=$(mktemp -- "$destination.XXXXXXXX")
     if ! install -m 0644 -- "$rpm" "$pending" || ! replace_file "$pending" "$destination"; then
         rm -f -- "$pending"
-        exit 1
+        fail 1 internal "cannot export $rpm to $destination"
     fi
     printf '%s\n' "$destination"
 done
 
 pointer=$(mktemp -- "$project/$target/.success.XXXXXXXX")
 printf '%s\n' "${attempt##*/}" > "$pointer"
-(
-    flock -x 5
-    replace_file "$pointer" "$project/$target/.last-success"
-) 5< "$project/$target"
+take_lock 5 target-dir "$project/$target" -x
+replace_file "$pointer" "$project/$target/.last-success"
+exec 5<&-
 list=$(mktemp -- "$state/.last-build.XXXXXXXX")
 cp -- "$work/built" "$list"
 mv -fT -- "$list" "$state/.last-build"
@@ -567,8 +936,7 @@ if [[ $install_result == true && $target == "$arch" ]]; then
     if [[ -e $state/.install-pending ]] &&
        ! awk 'NR==FNR {built[$1]=1; next} !($1 in built) {exit 1}' \
             "$work/built" "$state/.install-pending"; then
-        echo 'Run ornn restore to resolve the unfinished install before changing its package set.' >&2
-        exit 1
+        fail 7 install 'unfinished install from an earlier build; run ornn restore'
     fi
     list=$(mktemp -- "$state/.install-pending.XXXXXXXX")
     cp -- "$work/built" "$list"

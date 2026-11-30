@@ -151,7 +151,7 @@ def build_tests(build, env):
 
 def execute(args):
     if os.geteuid() == 0:
-        raise ValueError("run as the development user, for example 'su - owner'")
+        raise ValueError("run as the tizen development user: su - tizen")
     if args.jobs < 1:
         raise ValueError("job count must be positive")
     root, spec = project_spec(args.spec)
