@@ -176,7 +176,7 @@ def build(args, source):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--snapshot", help="dated Unified ID, latest, or archive URL under the configured repository")
+    parser.add_argument("--snapshot", help="dated Unified ID, latest, reference, or archive URL under the configured repository")
     parser.add_argument("--out", type=Path, help="fresh output directory, or a previous run with the same lock")
     parser.add_argument("--archive", type=Path, help="use a downloaded copy of the official source image")
     parser.add_argument("--sha256", help="also require this independently supplied archive checksum")

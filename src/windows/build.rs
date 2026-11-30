@@ -143,9 +143,9 @@ pub(super) fn update(home: &Path, image: &Path, snapshot: Option<&str>) -> io::R
     let previous: crate::build_source::BuildSource =
         toml::from_str(&config).map_err(io::Error::other)?;
     let id = snapshot.unwrap_or("latest");
-    if id != "latest" && !crate::build_source::dated(id) {
+    if !crate::build_source::alias(id) && !crate::build_source::dated(id) {
         return Err(io::Error::other(
-            "Expected latest or a dated Unified snapshot.",
+            "Expected latest, reference, or a dated Unified snapshot.",
         ));
     }
     let proxy = tizen_ornn::proxy::BuildProxy::load()?;

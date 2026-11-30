@@ -23,11 +23,11 @@ MIRROR = "https://mirror.example.test/platform/10.1/"
 
 
 class ImageSourceTest(unittest.TestCase):
-    def config(self, repository):
+    def config(self, repository, snapshot=RELEASE):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         path = Path(temp.name) / "image.toml"
-        path.write_text(f'repository = "{repository}"\nsnapshot = "{RELEASE}"\n')
+        path.write_text(f'repository = "{repository}"\nsnapshot = "{snapshot}"\n')
         with patch.dict(os.environ, TIZEN_IMAGE_CONFIG=str(path)):
             return ImageSource.load()
 
@@ -52,6 +52,34 @@ class ImageSourceTest(unittest.TestCase):
             read.assert_called_once_with(MIRROR + "Tizen-10.1-Unified/latest/build.xml")
         with patch("image_source.read_url", return_value=b"<build><id>latest</id></build>"), self.assertRaises(ValueError):
             source.resolve("latest")
+
+    def test_reference_alias_in_config_resolves_to_dated_release(self):
+        source = self.config(MIRROR, "reference")
+        self.assertEqual(source.snapshot, "reference")
+        build = f"<build><id>{RELEASE}</id></build>".encode()
+        for value in (None, "reference"):
+            with self.subTest(value=value), patch("image_source.read_url", return_value=build) as read:
+                self.assertEqual(source.resolve(value), RELEASE)
+                read.assert_called_once_with(MIRROR + "Tizen-10.1-Unified/reference/build.xml")
+        with patch("image_source.read_url", return_value=build) as read:
+            self.assertEqual(self.config(MIRROR, "latest").resolve(None), RELEASE)
+            read.assert_called_once_with(MIRROR + "Tizen-10.1-Unified/latest/build.xml")
+        with patch("image_source.read_url", return_value=b"<build><id>reference</id></build>"), self.assertRaises(ValueError):
+            source.resolve(None)
+
+    def test_rejects_unknown_alias(self):
+        for snapshot in ("stable", "Reference", "reference/"):
+            with self.subTest(snapshot=snapshot), self.assertRaisesRegex(ValueError, "reference or a dated"):
+                self.config(MIRROR, snapshot)
+        source = self.config(MIRROR)
+        with patch("image_source.read_url") as read:
+            with self.assertRaisesRegex(ValueError, "expected latest, reference"):
+                source.resolve("stable")
+            with self.assertRaisesRegex(ValueError, "unknown snapshot alias"):
+                source.alias("stable")
+            read.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "must be a dated"):
+            ImageSource.validated(MIRROR, "reference", "kernel repository", aliases=())
 
     def test_profile_recipe_and_package_verification(self):
         profile = "alternate-emulator"

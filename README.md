@@ -155,9 +155,9 @@ If HTTPS fails while downloading the image or installing guest tools, check the 
 | Host | `tizen-ornn shutdown` | Shut down the selected VM and wait for its disk to be released |
 | Guest root shell | `systemctl poweroff` | Shut down the VM |
 | Another host terminal | `tizen-ornn install ed` | Install a Tizen RPM and its dependencies in the running VM |
-| Another host terminal | `tizen-ornn install codex` | Install the optional coding client for the guest developer |
+| Another host terminal | `tizen-ornn install codex` | Install the optional coding client for the guest AI shell (`tizen-ai-shell`, which runs as `owner`) |
 
-Connections share the same serial console. Closing a terminal leaves the VM running while the Linux host stays up. An `exit` inside `su - owner` returns to the parent guest shell. A single Ctrl+D at an empty top-level login prompt leaves it open. Shut down the guest before changing its display mode. [Console and graphical sessions](docs/running.md)
+Connections share the same serial console. Closing a terminal leaves the VM running while the Linux host stays up. An `exit` inside a nested shell, such as `su -` for root or `su - owner` for platform-user checks, returns to the parent guest shell. A single Ctrl+D at an empty top-level login prompt leaves it open. Shut down the guest before changing its display mode. [Console and graphical sessions](docs/running.md)
 
 ### Use the host network and proxy
 
@@ -200,7 +200,7 @@ Fresh x86_64 images include the terminfo-aware `clear` command. For an existing 
 
 ## Build RPMs inside the x86_64 guest
 
-Run `ornn build` for an x86_64 RPM, `ornn build --target armv7l` for an ARMv7 RPM, or `ornn build --target aarch64` for an AArch64 RPM, in a checkout containing the spec and its sources. Cross builds use the selected architecture’s C/C++ compiler and Tizen sysroot.
+Run `ornn` as the `tizen` account, which the guest console logs in as; `id -un` must print `tizen`, and other users get exit code 3. Run `ornn build` for an x86_64 RPM, `ornn build --target armv7l` for an ARMv7 RPM, or `ornn build --target aarch64` for an AArch64 RPM, in a checkout containing the spec and its sources. Cross builds use the selected architecture’s C/C++ compiler and Tizen sysroot.
 
 For a tracked spec in a Git checkout, run from the checkout root. If the local `Source0: %{name}-%{version}.tar.gz` is missing, Ornn creates it from the current contents of Git-tracked files. Use `git add` for new source files you want to include. Existing archives and other declared sources are used as supplied.
 
@@ -222,7 +222,7 @@ Run `ornn status` from the project root to compare the last build with the insta
 
 ## Choose the snapshot source
 
-On Windows or Ubuntu, open **Build image…** and paste the HTTPS snapshot repository, Unified snapshot directory, its `build.xml`, an emulator profile directory, or its dated `.ks`, `.packages`, or archive URL into **Snapshot repository URL**. A repository root resolves the latest dated snapshot. An empty **Image name** uses the ID from the repository metadata including its dots (for example, `tizen-10.1-unified_20261119.053314`). Enter your own name to keep multiple builds of one release. A URL build refuses an existing destination name.
+On Windows or Ubuntu, open **Build image…** and paste the HTTPS snapshot repository, Unified snapshot directory, its `build.xml`, an emulator profile directory, or its dated `.ks`, `.packages`, or archive URL into **Snapshot repository URL**. A `Tizen-10.1-Unified/reference/` or `Tizen-10.1-Unified/latest/` URL resolves through that alias's `build.xml` to the dated snapshot it names. A repository root resolves the latest dated snapshot. An empty **Image name** uses the ID from the repository metadata including its dots (for example, `tizen-10.1-unified_20261119.053314`). Enter your own name to keep multiple builds of one release. A URL build refuses an existing destination name.
 
 ```sh
 tizen-ornn build --repository https://download.tizen.org/snapshots/TIZEN/Tizen-10.1/
@@ -230,9 +230,10 @@ tizen-ornn build --repository https://download.tizen.org/snapshots/TIZEN/Tizen-1
 
 The builder starts with the published x86_64 emulator archive. Before installing development tools it compares the kickstart partition labels, sizes and package selections with the image XML and package list. It checks the original filesystem’s RPM names, architectures and versions after accounting for literal package erasures in the kickstart post-install step. The input hashes and resulting inventory are saved in `snapshot.lock.json`. Profiles must provide the supported ext4 root and sysdata layout. The builder reads the kickstart as data and does not execute its scripts.
 
-`tizen-ornn config` shows the effective source and initial snapshot. The default source is **download.tizen.org**. Choose a different initial snapshot or a compatible HTTPS mirror before building:
+`tizen-ornn config` shows the effective source and initial snapshot. The default source is **download.tizen.org** and the default initial snapshot is `reference`. At build time an alias (`reference` or `latest`) resolves through `Tizen-10.1-Unified/<alias>/build.xml` to a dated Unified ID, and the image records that dated ID. Choose a different initial snapshot or a compatible HTTPS mirror before building:
 
 ```sh
+tizen-ornn config --snapshot latest
 tizen-ornn config --snapshot tizen-10.1-unified_20261119.053314
 tizen-ornn config --repository https://mirror.example.org/snapshots/TIZEN/Tizen-10.1/
 ```

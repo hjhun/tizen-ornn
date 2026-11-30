@@ -16,7 +16,7 @@ from snapshot_rpms import fetch
 def install(disk, arch, stage):
     lib = {"armv7l": "lib", "aarch64": "lib64"}[arch]
     src = ImageSource.load()
-    repo = f"{src.base_url}Tizen-10.1-Unified/{src.snapshot}/repos/standard/packages/"
+    repo = f"{src.base_url}Tizen-10.1-Unified/{src.resolve(None)}/repos/standard/packages/"
     _, _, packages = primary_index(repo)
     matches = [pkg for pkg in packages if pkg.findtext("{*}name") == "hal-backend-tbm-gbm"
                and pkg.findtext("{*}arch") == arch]

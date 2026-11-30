@@ -10,7 +10,7 @@ from image_source import ImageSource, primary_index, read_url
 
 
 def resolve(base, release, arch):
-    source = ImageSource.validated(base, release, "kernel repository")
+    source = ImageSource.validated(base, release, "kernel repository", aliases=())
     tree = f"{source.base_url}Tizen-10.1-Unified/{release}/"
     profile = f"tizen-boot-{arch}-rpi"
     folder = f"{tree}images/standard/{profile}/"

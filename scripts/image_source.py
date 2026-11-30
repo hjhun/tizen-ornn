@@ -14,6 +14,8 @@ PROJECT = Path(__file__).resolve().parent.parent
 PROFILE = "tizen-headed-emulator64-wayland"
 DATED = r"[0-9]{8}\.[0-9]{6}"
 RELEASE = rf"tizen-10\.1-unified_{DATED}"
+# Server-side aliases; each one's build.xml names the dated snapshot it points to.
+ALIASES = ("latest", "reference")
 
 
 def read_url(url):
@@ -54,14 +56,15 @@ class ImageSource:
         return cls.validated(values["repository"], values["snapshot"], path, values.get("profile", PROFILE))
 
     @classmethod
-    def validated(cls, url, release, path, profile=PROFILE):
+    def validated(cls, url, release, path, profile=PROFILE, aliases=ALIASES):
         parts = urlsplit(url) if isinstance(url, str) else None
         if (not parts or parts.scheme != "https" or not parts.hostname
                 or parts.username is not None or parts.password is not None
                 or "?" in url or "#" in url or re.search(r"[\x00-\x20\x7f]", url)):
             raise ValueError(f"{path}: repository must be an HTTPS base URL without credentials, query or fragment")
-        if not isinstance(release, str) or not re.fullmatch(RELEASE, release):
-            raise ValueError(f"{path}: snapshot must be a dated Tizen 10.1 Unified ID")
+        if not isinstance(release, str) or not (release in aliases or re.fullmatch(RELEASE, release)):
+            names = ", ".join(aliases)
+            raise ValueError(f"{path}: snapshot must be {names + ' or ' if names else ''}a dated Tizen 10.1 Unified ID")
         if not isinstance(profile, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", profile):
             raise ValueError(f"{path}: invalid emulator profile")
         return cls(url.rstrip("/") + "/", release, profile)
@@ -70,22 +73,28 @@ class ImageSource:
         return (f"{self.base_url}Tizen-10.1-Unified/{release}/images/emulator/{self.profile}/"
                 f"{release}_{self.profile}.tar.gz")
 
-    def latest(self):
-        url = self.base_url + "Tizen-10.1-Unified/latest/build.xml"
+    def alias(self, name):
+        """Resolve a server alias to the immutable dated release it points to."""
+        if name not in ALIASES:
+            raise ValueError(f"unknown snapshot alias {name!r}; expected {' or '.join(ALIASES)}")
+        url = f"{self.base_url}Tizen-10.1-Unified/{name}/build.xml"
         release = ET.fromstring(read_url(url)).findtext("id", "")
         if not re.fullmatch(RELEASE, release):
             raise ValueError(f"{url} did not identify a dated Tizen 10.1 Unified release")
         return release
 
+    def latest(self):
+        return self.alias("latest")
+
     def resolve(self, value):
         if value is None:
-            return self.snapshot
-        if value == "latest":
-            return self.latest()
+            value = self.snapshot
+        if value in ALIASES:
+            return self.alias(value)
         match = re.search(RELEASE, value)
         if match and value in (match[0], self.archive_url(match[0])):
             return match[0]
-        raise ValueError("expected latest, a dated Tizen 10.1 Unified ID, or its configured emulator archive URL")
+        raise ValueError("expected latest, reference, a dated Tizen 10.1 Unified ID, or its configured emulator archive URL")
 
 
 def primary_index(url):

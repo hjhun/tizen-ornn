@@ -23,68 +23,19 @@ pub(crate) fn dated(id: &str) -> bool {
     day.len() == 8 && time.len() == 6 && day.bytes().chain(time.bytes()).all(|b| b.is_ascii_digit())
 }
 
+/// Server-side aliases whose build.xml names the dated snapshot they point to.
+pub(crate) fn alias(id: &str) -> bool {
+    matches!(id, "latest" | "reference")
+}
+
+/// Accept build.xml's ID when it is dated and matches the requested release.
+fn identifies(release: &str, id: &str) -> bool {
+    dated(id) && (alias(release) || id == release)
+}
+
 impl BuildSource {
     pub fn resolve(input: &str, proxy: &tizen_ornn::proxy::BuildProxy) -> io::Result<Self> {
-        let url =
-            Url::parse(input).map_err(|_| invalid("Enter a full HTTPS Tizen snapshot URL."))?;
-        if url.scheme() != "https"
-            || url.host().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || input.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err(invalid(
-                "Use an HTTPS snapshot URL without credentials, a query, or a fragment.",
-            ));
-        }
-        let path = url.path().trim_end_matches('/');
-        let mut root = url.clone();
-        let mut release = "latest";
-        let mut profile = None;
-        if let Some((base, tail)) = path.split_once("/Tizen-10.1-Unified/") {
-            root.set_path(&format!("{base}/"));
-            let (id, suffix) = tail.split_once('/').unwrap_or((tail, ""));
-            if !(dated(id) || id == "latest") {
-                return Err(invalid("Expected a dated Unified snapshot or latest."));
-            }
-            if !suffix.is_empty() && suffix != "build.xml" {
-                let mut parts = suffix.split('/');
-                let (Some("images"), Some("emulator"), Some(name)) =
-                    (parts.next(), parts.next(), parts.next())
-                else {
-                    return Err(invalid("Choose an x86_64 emulator image profile."));
-                };
-                if name.is_empty()
-                    || name.len() > 100
-                    || !name
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-                {
-                    return Err(invalid("Invalid emulator profile name."));
-                }
-                if let Some(file) = parts.next() {
-                    let stem = format!("{id}_{name}.");
-                    if !matches!(
-                        file.strip_prefix(&stem),
-                        Some("ks" | "packages" | "xml" | "tar.gz")
-                    ) || parts.next().is_some()
-                    {
-                        return Err(invalid(
-                            "Expected the selected profile's image or recipe URL.",
-                        ));
-                    }
-                }
-                profile = Some(name.to_owned());
-            }
-            release = id;
-        } else {
-            root.set_path(&format!(
-                "{}/",
-                path.strip_suffix("/Tizen-10.1-Unified").unwrap_or(path)
-            ));
-        }
+        let (root, release, profile) = Self::locate(input)?;
         let metadata = root
             .join(&format!("Tizen-10.1-Unified/{release}/build.xml"))
             .map_err(io::Error::other)?;
@@ -122,7 +73,7 @@ impl BuildSource {
             .and_then(|n| n.text())
             .unwrap_or("")
             .trim();
-        if !dated(id) || (release != "latest" && id != release) {
+        if !identifies(&release, id) {
             return Err(invalid(
                 "build.xml does not identify the requested Tizen 10.1 Unified snapshot.",
             ));
@@ -132,6 +83,74 @@ impl BuildSource {
             release: id.to_owned(),
             profile,
         })
+    }
+
+    /// Split a snapshot URL into the repository root, the requested release
+    /// (a dated ID or an alias) and the optional emulator profile.
+    fn locate(input: &str) -> io::Result<(Url, String, Option<String>)> {
+        let url =
+            Url::parse(input).map_err(|_| invalid("Enter a full HTTPS Tizen snapshot URL."))?;
+        if url.scheme() != "https"
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || input.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(invalid(
+                "Use an HTTPS snapshot URL without credentials, a query, or a fragment.",
+            ));
+        }
+        let path = url.path().trim_end_matches('/');
+        let mut root = url.clone();
+        let mut release = "latest";
+        let mut profile = None;
+        if let Some((base, tail)) = path.split_once("/Tizen-10.1-Unified/") {
+            root.set_path(&format!("{base}/"));
+            let (id, suffix) = tail.split_once('/').unwrap_or((tail, ""));
+            if !(dated(id) || alias(id)) {
+                return Err(invalid(
+                    "Expected a dated Unified snapshot, latest, or reference.",
+                ));
+            }
+            if !suffix.is_empty() && suffix != "build.xml" {
+                let mut parts = suffix.split('/');
+                let (Some("images"), Some("emulator"), Some(name)) =
+                    (parts.next(), parts.next(), parts.next())
+                else {
+                    return Err(invalid("Choose an x86_64 emulator image profile."));
+                };
+                if name.is_empty()
+                    || name.len() > 100
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                {
+                    return Err(invalid("Invalid emulator profile name."));
+                }
+                if let Some(file) = parts.next() {
+                    let stem = format!("{id}_{name}.");
+                    if !matches!(
+                        file.strip_prefix(&stem),
+                        Some("ks" | "packages" | "xml" | "tar.gz")
+                    ) || parts.next().is_some()
+                    {
+                        return Err(invalid(
+                            "Expected the selected profile's image or recipe URL.",
+                        ));
+                    }
+                }
+                profile = Some(name.to_owned());
+            }
+            release = id;
+        } else {
+            root.set_path(&format!(
+                "{}/",
+                path.strip_suffix("/Tizen-10.1-Unified").unwrap_or(path)
+            ));
+        }
+        Ok((root, release.to_owned(), profile))
     }
 
     pub fn config(&self) -> String {
@@ -171,6 +190,63 @@ pub fn validate_name(name: &str) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::{identifies, BuildSource};
+
+    const ROOT: &str = "https://download.tizen.org/snapshots/TIZEN/Tizen-10.1/";
+    const DATED: &str = "tizen-10.1-unified_20261129.214032";
+
+    #[test]
+    fn locates_reference_like_latest() {
+        for alias in ["latest", "reference"] {
+            for suffix in ["", "/", "/build.xml"] {
+                let input = format!("{ROOT}Tizen-10.1-Unified/{alias}{suffix}");
+                let (root, release, profile) = BuildSource::locate(&input).unwrap();
+                assert_eq!((root.as_str(), release.as_str()), (ROOT, alias));
+                assert_eq!(profile, None);
+            }
+            let input = format!(
+                "{ROOT}Tizen-10.1-Unified/{alias}/images/emulator/tizen-headed-emulator64-wayland/"
+            );
+            let (_, release, profile) = BuildSource::locate(&input).unwrap();
+            assert_eq!(release, alias);
+            assert_eq!(profile.as_deref(), Some("tizen-headed-emulator64-wayland"));
+        }
+        let (_, release, _) = BuildSource::locate(ROOT).unwrap();
+        assert_eq!(release, "latest");
+        for input in [
+            format!("{ROOT}Tizen-10.1-Unified/stable/"),
+            format!("{ROOT}Tizen-10.1-Unified/Reference/"),
+        ] {
+            assert!(BuildSource::locate(&input).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn aliases_accept_only_a_dated_build_id() {
+        assert!(identifies("reference", DATED));
+        assert!(identifies("latest", DATED));
+        assert!(identifies(DATED, DATED));
+        assert!(!identifies("reference", "reference"));
+        assert!(!identifies("reference", ""));
+        assert!(!identifies(DATED, "tizen-10.1-unified_20261119.053314"));
+    }
+
+    #[test]
+    fn config_keeps_the_resolved_dated_id() {
+        let source = BuildSource {
+            repository: ROOT.into(),
+            release: DATED.into(),
+            profile: None,
+        };
+        assert_eq!(
+            source.config(),
+            format!("repository = \"{ROOT}\"\nsnapshot = \"{DATED}\"\n")
+        );
+    }
 }
 
 #[cfg(test)]
