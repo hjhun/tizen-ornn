@@ -208,6 +208,22 @@ Description: Graphical image launcher for Tizen Ornn
 
 Package: tizen-ornn-gui
 Architecture: amd64
+Version: 1:2.5.0
+Priority: optional
+Section: devel
+Maintainer: Tizen Ornn maintainers <36876573+hjhun@users.noreply.github.com>
+Depends: tizen-ornn (= 1:2.5.0), x-terminal-emulator, qemu-system-gui, fonts-noto-cjk, python3-gi, gir1.2-ayatanaappindicator3-0.1, gir1.2-gtk-3.0, libgl1, libegl1, libxkbcommon0, libx11-6
+Filename: pool/main/t/tizen-ornn/tizen-ornn-gui_2.5.0_amd64.deb
+Size: 3515350
+MD5sum: 5f412cc9a076383ffce9b4ae5a3513a8
+SHA1: b1feaa6d4dbbfe32e2167081ff032d5972fc3a7f
+SHA256: 3ca32d8555615bc44dba72dc87c9676cc7a6ac0409770bc2345739232179767c
+SHA512: c19d287ba8fb887f67b6646a3e1d3140a72576568bab7055df28db98c3caea9346cb514c1fa1f5086637848260d756e3e5d90f4aeb86cfc381a5464b8809f877
+Description: Graphical image launcher for Tizen Ornn
+ Select a development image and open its guest console.
+
+Package: tizen-ornn-gui
+Architecture: amd64
 Version: 29
 Priority: optional
 Section: devel
@@ -477,6 +493,26 @@ MD5sum: bb0881e28895c10ce88f09e36e242f3d
 SHA1: 05514b41557282e03affba631d0fc739d8cb00b4
 SHA256: 47d6273eb0010bbb763d173abbb1e2eb897ecd2fe72a257ca01db32d840861c7
 SHA512: 50fdfc5f90e4f85266ba8220363028e1716a65cd41fcd257f84088c55b896cb5bd1897f5ac20383475c839826306e38aa1bc2cf0ffcba3a129b54d8bec5b0f8c
+Homepage: https://github.com/hjhun/tizen-ornn
+Description: Tizen Ornn development VM for Ubuntu and WSL2
+ Build and run a writable x86_64 system with SMACK, systemd and a native
+ development toolchain from dated Tizen snapshots.
+
+Package: tizen-ornn
+Architecture: amd64
+Version: 1:2.5.0
+Priority: optional
+Section: devel
+Maintainer: tizen-ornn maintainers <36876573+hjhun@users.noreply.github.com>
+Depends: qemu-system-x86, qemu-utils, seabios, tmux, util-linux, python3 (>= 3.11), libglib2.0-bin, bubblewrap, rpm, rpm2cpio, createrepo-c, gnupg, cpio, curl, ca-certificates, rsync, attr, openssl, e2tools, e2fsprogs, patchelf, zstd, unzip, xz-utils, build-essential, bc, bison, flex, libelf-dev, libssl-dev, patch, pkg-config, dpkg-dev
+Conflicts: tizen-vm
+Replaces: tizen-vm
+Filename: pool/main/t/tizen-ornn/tizen-ornn_2.5.0_amd64.deb
+Size: 6481574
+MD5sum: 436f41637a9bbcc10beea9610583da6b
+SHA1: e13aaf292c62bc3190b957a58ec6baceb0b9db47
+SHA256: b8018c54bed32eb47e31866922f1c146066e69fb1e4ad142d8b60b05e19c04e9
+SHA512: 482ec38ef0ff31e33335a4aa881ca2e51770228ad6ed20df767fcf36d6c587252b30aff57536cb44c6634acb18c9a14c083816a0b94fdf966b7320152fbb03d8
 Homepage: https://github.com/hjhun/tizen-ornn
 Description: Tizen Ornn development VM for Ubuntu and WSL2
  Build and run a writable x86_64 system with SMACK, systemd and a native
