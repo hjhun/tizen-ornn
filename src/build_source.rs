@@ -104,7 +104,8 @@ impl BuildSource {
         }
         let path = url.path().trim_end_matches('/');
         let mut root = url.clone();
-        let mut release = "latest";
+        // A bare repository root follows the Tizen reference snapshot.
+        let mut release = "reference";
         let mut profile = None;
         if let Some((base, tail)) = path.split_once("/Tizen-10.1-Unified/") {
             root.set_path(&format!("{base}/"));
@@ -216,7 +217,7 @@ mod source_tests {
             assert_eq!(profile.as_deref(), Some("tizen-headed-emulator64-wayland"));
         }
         let (_, release, _) = BuildSource::locate(ROOT).unwrap();
-        assert_eq!(release, "latest");
+        assert_eq!(release, "reference");
         for input in [
             format!("{ROOT}Tizen-10.1-Unified/stable/"),
             format!("{ROOT}Tizen-10.1-Unified/Reference/"),

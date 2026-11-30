@@ -10,7 +10,19 @@ trap 'rm -rf -- "$stage"' EXIT
 kernel_dir=${TIZEN_ORNN_KERNEL_DIR:-$project/kernel}
 if [[ ! -f $kernel_dir/kernel.sha256 ]]; then
     kernel_dir=$project/out/share-kernel
-    TIZEN_OUT="$kernel_dir" TIZEN_PREBUILT_KERNEL=0 "$project/scripts/build-kernel.sh" --reuse
+    if [[ ${TIZEN_ORNN_BUILD_KERNEL:-0} == 1 ]]; then
+        TIZEN_OUT="$kernel_dir" TIZEN_PREBUILT_KERNEL=0 "$project/scripts/build-kernel.sh" --reuse
+    else
+        # Reuse the published guest kernel instead of rebuilding it for every
+        # package. TIZEN_ORNN_BUILD_KERNEL=1 builds it from source instead.
+        release=https://github.com/hjhun/tizen-ornn/releases/download/10.1-r26
+        mkdir -p "$kernel_dir"
+        for file in bzImage kernel.config; do
+            curl -fLsS --retry 2 "$release/$file" -o "$kernel_dir/$file"
+        done
+        cp "$project/kernel/r26.sha256" "$kernel_dir/kernel.sha256"
+        (cd "$kernel_dir" && sha256sum --check kernel.sha256)
+    fi
 fi
 cargo build --locked --release --manifest-path "$project/Cargo.toml" --bin tizen-ornn
 binary_dir=${CARGO_TARGET_DIR:-$project/target}/release

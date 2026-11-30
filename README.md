@@ -222,7 +222,7 @@ Run `ornn status` from the project root to compare the last build with the insta
 
 ## Choose the snapshot source
 
-On Windows or Ubuntu, open **Build image…** and paste the HTTPS snapshot repository, Unified snapshot directory, its `build.xml`, an emulator profile directory, or its dated `.ks`, `.packages`, or archive URL into **Snapshot repository URL**. A `Tizen-10.1-Unified/reference/` or `Tizen-10.1-Unified/latest/` URL resolves through that alias's `build.xml` to the dated snapshot it names. A repository root resolves the latest dated snapshot. An empty **Image name** uses the ID from the repository metadata including its dots (for example, `tizen-10.1-unified_20261119.053314`). Enter your own name to keep multiple builds of one release. A URL build refuses an existing destination name.
+On Windows or Ubuntu, open **Build image…** and paste the HTTPS snapshot repository, Unified snapshot directory, its `build.xml`, an emulator profile directory, or its dated `.ks`, `.packages`, or archive URL into **Snapshot repository URL**. A `Tizen-10.1-Unified/reference/` or `Tizen-10.1-Unified/latest/` URL resolves through that alias's `build.xml` to the dated snapshot it names. A repository root resolves the dated snapshot that `Tizen-10.1-Unified/reference/` names. An empty **Image name** uses the ID from the repository metadata including its dots (for example, `tizen-10.1-unified_20261119.053314`). Enter your own name to keep multiple builds of one release. A URL build refuses an existing destination name.
 
 ```sh
 tizen-ornn build --repository https://download.tizen.org/snapshots/TIZEN/Tizen-10.1/
